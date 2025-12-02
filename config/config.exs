@@ -63,7 +63,7 @@ config :phoenix, :json_library, Jason
 # MBTA API Configuration
 config :mbta_tracker, :mbta,
   api_base_url: "https://api-v3.mbta.com",
-  api_key: "4f85f59cbeca4427a5694a70f7e98846",
+  api_key: System.get_env("MBTA_API_KEY"),
   reconnect_initial_delay: 1_000,
   reconnect_max_delay: 30_000,
   reconnect_max_retries: :infinity
