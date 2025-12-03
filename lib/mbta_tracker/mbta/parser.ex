@@ -74,27 +74,98 @@ defmodule MbtaTracker.Mbta.Parser do
         {:vehicle, parse_vehicle(vehicle_data, included_map)}
 
       %{"type" => "prediction"} = prediction_data ->
-        {:prediction, parse_prediction(prediction_data, included_map)}
+        prediction = parse_prediction(prediction_data, included_map)
+        # Enrich with stop data if stop is nil but we have a stop relationship
+        prediction = maybe_enrich_stop(prediction, prediction_data)
+        {:prediction, prediction}
 
       _ ->
         {:unknown, data}
     end
   end
 
-  # Handle single object (some events might not have included)
   def parse_sse_event(%{"type" => "vehicle"} = vehicle_data) do
-    {:vehicle, parse_vehicle(vehicle_data, %{})}
+    vehicle = parse_vehicle(vehicle_data, %{})
+    # Enrich with stop data if stop is nil but we have a stop relationship
+    vehicle = maybe_enrich_vehicle_stop(vehicle, vehicle_data)
+    {:vehicle, vehicle}
   end
 
   def parse_sse_event(%{"type" => "prediction"} = prediction_data) do
-    {:prediction, parse_prediction(prediction_data, %{})}
+    prediction = parse_prediction(prediction_data, %{})
+    # Enrich with stop data if stop is nil but we have a stop relationship
+    prediction = maybe_enrich_stop(prediction, prediction_data)
+    {:prediction, prediction}
   end
 
   def parse_sse_event(_), do: {:unknown, nil}
 
+  defp maybe_enrich_stop(prediction, prediction_data) do
+    case prediction do
+      %{stop: nil} ->
+        # Try to get stop ID from relationships
+        case get_in(prediction_data, ["relationships", "stop", "data", "id"]) do
+          nil ->
+            prediction
+
+          stop_id ->
+            # Fetch stop info from cache
+            stop_info = MbtaTracker.Mbta.StopCache.get_stop(stop_id)
+            %{prediction | stop: stop_info}
+        end
+
+      _ ->
+        prediction
+    end
+  end
+
+  defp maybe_enrich_vehicle_stop(vehicle, vehicle_data) do
+    case vehicle do
+      %{stop: nil} ->
+        case get_in(vehicle_data, ["relationships", "stop", "data", "id"]) do
+          nil ->
+            vehicle
+
+          stop_id ->
+            stop_info = MbtaTracker.Mbta.StopCache.get_stop(stop_id)
+            %{vehicle | stop: stop_info}
+        end
+
+      _ ->
+        vehicle
+    end
+  end
+
   # Private helper functions
 
-  defp parse_vehicle(%{"id" => id, "attributes" => attrs, "relationships" => rels}, included_map) do
+  defp parse_prediction(%{"id" => id, "attributes" => attrs} = data, included_map) do
+    # Safely get relationships - they might not exist
+    rels = Map.get(data, "relationships", %{})
+
+    trip = get_relationship(rels, "trip", included_map)
+    vehicle = get_relationship(rels, "vehicle", included_map)
+    stop = get_relationship(rels, "stop", included_map)
+
+    %{
+      id: id,
+      arrival_time: parse_datetime(attrs["arrival_time"]),
+      departure_time: parse_datetime(attrs["departure_time"]),
+      schedule_relationship: attrs["schedule_relationship"],
+      status: attrs["status"],
+      stop_sequence: attrs["stop_sequence"],
+      # Add this line
+      direction_id: attrs["direction_id"],
+      trip: trip,
+      vehicle: vehicle,
+      stop: stop
+    }
+  end
+
+  # Also update parse_vehicle similarly
+  defp parse_vehicle(%{"id" => id, "attributes" => attrs} = data, included_map) do
+    # Safely get relationships - they might not exist
+    rels = Map.get(data, "relationships", %{})
+
     trip = get_relationship(rels, "trip", included_map)
     stop = get_relationship(rels, "stop", included_map)
 
@@ -110,24 +181,6 @@ defmodule MbtaTracker.Mbta.Parser do
       speed: attrs["speed"],
       updated_at: parse_datetime(attrs["updated_at"]),
       trip: trip,
-      stop: stop
-    }
-  end
-
-  defp parse_prediction(%{"id" => id, "attributes" => attrs, "relationships" => rels}, included_map) do
-    trip = get_relationship(rels, "trip", included_map)
-    vehicle = get_relationship(rels, "vehicle", included_map)
-    stop = get_relationship(rels, "stop", included_map)
-
-    %{
-      id: id,
-      arrival_time: parse_datetime(attrs["arrival_time"]),
-      departure_time: parse_datetime(attrs["departure_time"]),
-      schedule_relationship: attrs["schedule_relationship"],
-      status: attrs["status"],
-      stop_sequence: attrs["stop_sequence"],
-      trip: trip,
-      vehicle: vehicle,
       stop: stop
     }
   end
@@ -198,11 +251,13 @@ defmodule MbtaTracker.Mbta.Parser do
   end
 
   defp parse_datetime(nil), do: nil
+
   defp parse_datetime(datetime_string) when is_binary(datetime_string) do
     case DateTime.from_iso8601(datetime_string) do
       {:ok, datetime, _} -> datetime
       _ -> nil
     end
   end
+
   defp parse_datetime(_), do: nil
 end

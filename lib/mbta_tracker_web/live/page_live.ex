@@ -98,16 +98,13 @@ defmodule MbtaTrackerWeb.PageLive do
     Phoenix.PubSub.subscribe(@pubsub, new_topic)
     Logger.info("Subscribed to new topic: #{new_topic}")
 
-    {:noreply,
-     assign(socket,
-       route: route,
-       route_name: route_name(route),
-       vehicles: [],
-       predictions: [],
-       stations: %{},
-       loading: true,
-       error: nil
-     )}
+    # Set loading state first
+    socket = assign(socket, loading: true)
+
+    # Fetch initial data for new route
+    socket = fetch_initial_data(socket, route)
+
+    {:noreply, socket}
   end
 
   @impl true
@@ -153,6 +150,47 @@ defmodule MbtaTrackerWeb.PageLive do
     )
 
     {:noreply, socket}
+  end
+
+  defp fetch_initial_data(socket, route) do
+    # Fetch vehicles
+    vehicles =
+      case MbtaTracker.Mbta.Client.fetch_vehicles(route) do
+        {:ok, vehicles} ->
+          Logger.info("Fetched #{length(vehicles)} initial vehicles")
+          vehicles
+
+        {:error, reason} ->
+          Logger.error("Failed to fetch initial vehicles: #{inspect(reason)}")
+          []
+      end
+
+    # Fetch predictions
+    predictions =
+      case MbtaTracker.Mbta.Client.fetch_predictions(route) do
+        {:ok, predictions} ->
+          Logger.info("Fetched #{length(predictions)} initial predictions")
+
+          predictions
+          |> Enum.filter(&has_arrival_time/1)
+          |> Enum.sort_by(& &1.arrival_time, DateTime)
+
+        {:error, reason} ->
+          Logger.error("Failed to fetch initial predictions: #{inspect(reason)}")
+          []
+      end
+
+    stations = build_stations_map(predictions)
+
+    assign(socket,
+      route: route,
+      route_name: route_name(route),
+      vehicles: vehicles,
+      predictions: predictions,
+      stations: stations,
+      loading: false,
+      error: nil
+    )
   end
 
   @impl true
@@ -287,10 +325,10 @@ defmodule MbtaTrackerWeb.PageLive do
     |> Map.new()
   end
 
-  defp station_id(%{stop: %{id: id}}), do: id
-  defp station_id(_), do: nil
+  defp station_id(%{stop: %{id: id}}) when not is_nil(id), do: id
+  defp station_id(_), do: "unknown"
 
-  defp get_station_name(%{stop: %{name: name}}), do: name
+  defp get_station_name(%{stop: %{name: name}}) when not is_nil(name), do: name
   defp get_station_name(_), do: "Unknown Station"
 
   defp format_arrival_time(%{arrival_time: nil}), do: "N/A"
@@ -309,10 +347,12 @@ defmodule MbtaTrackerWeb.PageLive do
   defp format_arrival_time(_), do: "N/A"
 
   defp format_direction(%{trip: %{headsign: headsign}}) when not is_nil(headsign), do: headsign
+  defp format_direction(%{trip: %{name: name}}) when not is_nil(name), do: name
+  defp format_direction(%{direction_id: 0}), do: "Inbound"
+  defp format_direction(%{direction_id: 1}), do: "Outbound"
   defp format_direction(%{trip: %{direction_id: 0}}), do: "Inbound"
   defp format_direction(%{trip: %{direction_id: 1}}), do: "Outbound"
-  defp format_direction(_), do: "Unknown"
-
+  defp format_direction(_), do: "Unknown Direction"
   defp format_status("IN_TRANSIT_TO"), do: "In Transit"
   defp format_status("STOPPED_AT"), do: "Stopped"
   defp format_status(status) when is_binary(status), do: status

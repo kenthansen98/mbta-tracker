@@ -62,9 +62,9 @@ defmodule MbtaTracker.Mbta.Client do
   end
 
   @doc """
-  Constructs the URL for predictions on a given route.
+  Constructs the SSE stream URL for predictions on a given route.
   """
-  def predictions_url(route_id, opts \\ []) do
+  def predictions_stream_url(route_id) do
     base_url = @api_base_url
     route_id_string = route_id(route_id)
 
@@ -72,13 +72,6 @@ defmodule MbtaTracker.Mbta.Client do
       {"filter[route]", route_id_string},
       {"include", "trip,vehicle,stop"}
     ]
-
-    # Add stop filter if provided
-    query_params =
-      case Keyword.get(opts, :stop_id) do
-        nil -> query_params
-        stop_id -> [{"filter[stop]", stop_id} | query_params]
-      end
 
     # Add API key if available
     query_params =
@@ -89,6 +82,70 @@ defmodule MbtaTracker.Mbta.Client do
 
     query_string = URI.encode_query(query_params)
     "#{base_url}/predictions?#{query_string}"
+  end
+
+  # Add to lib/mbta_tracker/mbta/client.ex
+
+  @doc """
+  Fetches current vehicles for a route (non-streaming).
+  """
+  def fetch_vehicles(route_id) do
+    route_id_string = route_id(route_id)
+
+    query_params = [
+      {"filter[route]", route_id_string},
+      {"include", "trip,stop"}
+    ]
+
+    query_params =
+      case api_key() do
+        nil -> query_params
+        key -> [{"api_key", key} | query_params]
+      end
+
+    url = "#{@api_base_url}/vehicles?#{URI.encode_query(query_params)}"
+
+    case Req.get(url, headers: json_headers()) do
+      {:ok, %{status: 200, body: body}} ->
+        {:ok, MbtaTracker.Mbta.Parser.parse_vehicles(body)}
+
+      {:ok, %{status: status}} ->
+        {:error, {:http_error, status}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc """
+  Fetches current predictions for a route (non-streaming).
+  """
+  def fetch_predictions(route_id) do
+    route_id_string = route_id(route_id)
+
+    query_params = [
+      {"filter[route]", route_id_string},
+      {"include", "trip,vehicle,stop"}
+    ]
+
+    query_params =
+      case api_key() do
+        nil -> query_params
+        key -> [{"api_key", key} | query_params]
+      end
+
+    url = "#{@api_base_url}/predictions?#{URI.encode_query(query_params)}"
+
+    case Req.get(url, headers: json_headers()) do
+      {:ok, %{status: 200, body: body}} ->
+        {:ok, MbtaTracker.Mbta.Parser.parse_predictions(body)}
+
+      {:ok, %{status: status}} ->
+        {:error, {:http_error, status}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   @doc """
